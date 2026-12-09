@@ -272,53 +272,40 @@ function FileUploadZone({
     }
   };
 
-  const trimVideoTo15Seconds = (file: File): Promise<Blob | File> => {
-    return new Promise((resolve) => {
+  const MAX_VIDEO_DURATION_SECONDS = 60;
+
+  const validateVideoDuration = (file: File, maxSeconds = MAX_VIDEO_DURATION_SECONDS): Promise<void> => {
+    return new Promise((resolve, reject) => {
       const video = document.createElement('video');
-      video.src = URL.createObjectURL(file);
+      const objectUrl = URL.createObjectURL(file);
+      video.preload = 'metadata';
       video.muted = true;
       video.playsInline = true;
+      video.src = objectUrl;
+
+      const cleanup = () => {
+        URL.revokeObjectURL(objectUrl);
+        video.removeAttribute('src');
+        video.load();
+      };
 
       video.onloadedmetadata = () => {
-        if (video.duration <= 15.5) {
-          resolve(file);
+        const duration = video.duration;
+        cleanup();
+        if (Number.isFinite(duration) && duration > maxSeconds + 0.5) {
+          reject(
+            new Error(
+              `O vídeo possui ${Math.round(duration)} segundos. A duração máxima permitida é de ${maxSeconds} segundos (1 minuto).`
+            )
+          );
           return;
         }
-
-        const stream = (video as any).captureStream ? (video as any).captureStream() : null;
-        if (!stream) {
-          resolve(file);
-          return;
-        }
-
-        const mediaRecorder = new MediaRecorder(stream, { mimeType: 'video/webm' });
-        const chunks: BlobPart[] = [];
-
-        mediaRecorder.ondataavailable = (e) => {
-          if (e.data && e.data.size > 0) {
-            chunks.push(e.data);
-          }
-        };
-
-        mediaRecorder.onstop = () => {
-          const trimmedBlob = new Blob(chunks, { type: 'video/webm' });
-          resolve(trimmedBlob);
-        };
-
-        video.play().then(() => {
-          mediaRecorder.start();
-          setTimeout(() => {
-            mediaRecorder.stop();
-            video.pause();
-            URL.revokeObjectURL(video.src);
-          }, 15000); // Para a gravação exatamente em 15 segundos
-        }).catch(() => {
-          resolve(file);
-        });
+        resolve();
       };
 
       video.onerror = () => {
-        resolve(file);
+        cleanup();
+        reject(new Error('Não foi possível ler os metadados do vídeo. Verifique se o arquivo é válido.'));
       };
     });
   };
@@ -327,19 +314,18 @@ function FileUploadZone({
     setUploading(true);
     setUploadStatus('Preparando arquivo...');
     try {
-      let fileToSend: File | Blob = fileToUpload;
       if (fileToUpload.type.startsWith('video/')) {
-        setUploadStatus('Cortando vídeo para 15 segundos (aguarde)...');
-        fileToSend = await trimVideoTo15Seconds(fileToUpload);
+        setUploadStatus('Validando duração do vídeo...');
+        await validateVideoDuration(fileToUpload, MAX_VIDEO_DURATION_SECONDS);
       }
       setUploadStatus('Enviando arquivo...');
       const filename = `${Date.now()}-${fileToUpload.name.replace(/\s+/g, '_')}`;
-      const contentType = fileToSend.type || fileToUpload.type;
-      const res = await uploadToR2(fileToSend, filename, contentType, folder);
+      const contentType = fileToUpload.type;
+      const res = await uploadToR2(fileToUpload, filename, contentType, folder);
       setMediaUrl(res.publicUrl);
     } catch (err: any) {
       console.error(err);
-      error('Falha ao enviar arquivo: ' + err.message);
+      error(err?.message || 'Falha ao enviar arquivo.');
     } finally {
       setUploading(false);
     }
@@ -389,8 +375,10 @@ function FileUploadZone({
   };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files[0]) {
-      await processFile(e.target.files[0]);
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (file) {
+      await processFile(file);
     }
   };
 
@@ -3860,7 +3848,7 @@ export default function Dashboard({ onLogout, adminUsername }: DashboardProps) {
               </div>
 
               <div className="form-group">
-                <label>Mídia (Imagens serão recortadas na proporção 9:16)</label>
+                <label>Mídia (Imagens: recorte 9:16 • Vídeos: até 1 minuto e máx. 50MB)</label>
                 <FileUploadZone
                   mediaUrl={newStoryMediaUrl}
                   setMediaUrl={setNewStoryMediaUrl}
